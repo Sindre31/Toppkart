@@ -56,3 +56,23 @@ export function stageIcon(num: number, color: string): DivIcon {
     iconAnchor: [10, 10],
   });
 }
+
+const INK = "#1c2622";
+const ACCENT = "#8a2a5b";
+
+/** Flere topper på samme sted: antallet i en blekkfylt sirkel.
+ *
+ *  Blekk og ikke en gradfarge — en klynge har alle gradene i seg, og skal ikke
+ *  leses som én av dem. Den vokser litt med antallet, så Lofoten ser større ut
+ *  enn to nabotopper. `active` er klyngen som holder toppen pekeren står over i
+ *  lista: den får aksentfargen, som den valgte ruta. */
+export function clusterIcon(count: number, active = false): DivIcon {
+  const size = count < 10 ? 30 : count < 50 ? 34 : 38;
+  return divIcon({
+    className: "",
+    html: `<div style="width:${size}px;height:${size}px;border-radius:50%;background:${active ? ACCENT : INK};border:2px solid #fff;color:${PAPER};font:600 13px/1 ${FONT};font-variant-numeric:tabular-nums;display:grid;place-items:center;box-shadow:0 2px 8px rgba(28,38,34,0.35);cursor:pointer" aria-hidden="true">${count}</div>`,
+    iconSize: [size, size],
+    iconAnchor: [size / 2, size / 2],
+    tooltipAnchor: [0, -size / 2],
+  });
+}

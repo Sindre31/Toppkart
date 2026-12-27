@@ -85,6 +85,12 @@ export interface Dict {
   dangerUnavailable: string;
   dangerLoading: string;
   dangerSource: string;
+  /** The level badge on a row in the list, spelled out for title and screen reader. */
+  dangerInList: (level: number, name: string, region: string) => string;
+  /** The key above the list: what the coloured numbers are. */
+  dangerKey: string;
+  /** Tooltip on a cluster of peaks: the first names, and how many more. */
+  clusterTooltip: (names: readonly string[], more: number) => string;
 
   guidePending: string;
 
@@ -169,6 +175,9 @@ const MAP: Translated<Dict> = {
     dangerUnavailable: "Skredvarselet kunne ikke hentes nå. Sjekk varsom.no før du drar.",
     dangerLoading: "Henter skredvarsel …",
     dangerSource: "Varsom.no",
+    dangerInList: (level, name, region) => `Skredfare i dag: ${level} – ${name.toLowerCase()} (${region})`,
+    dangerKey: "Skredfare i dag",
+    clusterTooltip: (names, more) => (more > 0 ? `${names.join(", ")} og ${more} til` : names.join(", ")),
     guidePending: "Full turguide for denne toppen er under arbeid.",
     aspectFilterLabel: "Himmelretning",
     allAspects: "Alle retninger",
@@ -244,6 +253,9 @@ const MAP: Translated<Dict> = {
     dangerUnavailable: "Could not load the avalanche forecast. Check varsom.no before you go.",
     dangerLoading: "Loading avalanche forecast …",
     dangerSource: "Varsom.no",
+    dangerInList: (level, name, region) => `Avalanche danger today: ${level} – ${name.toLowerCase()} (${region})`,
+    dangerKey: "Avalanche danger today",
+    clusterTooltip: (names, more) => (more > 0 ? `${names.join(", ")} and ${more} more` : names.join(", ")),
     guidePending: "The full guide for this peak is still being written.",
     aspectFilterLabel: "Aspect",
     allAspects: "All aspects",

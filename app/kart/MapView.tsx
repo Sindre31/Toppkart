@@ -17,6 +17,7 @@ import { Check, Locate, LocateFixed, Search, Star } from "lucide-react";
 
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 import { NavMenu } from "@/components/NavMenu";
+import { DANGER_COLORS, type AvalancheOverview, type TourDanger } from "@/lib/avalanche";
 import { GRADE_COLORS } from "@/lib/config";
 import type { RouteMeta } from "@/lib/tours";
 import type { RouteFacts } from "@/lib/route-facts";
@@ -63,15 +64,63 @@ function GradeDot({ grade, t }: { grade: Grade; t: Dict }) {
   );
 }
 
+/** Dagens faregrad for hver tur, hentet én gang når kartet åpnes.
+ *
+ *  Ett kall for hele lista (`/api/skredvarsel/oversikt`), ikke ett per rad.
+ *  Null til svaret er her, og et tomt oppslag hvis det ikke kommer: lista er
+ *  like brukbar uten tallene, så en feil her sier ingenting og river ingenting
+ *  ned. Kortet i detaljen henter sitt eget varsel og forklarer hvorfor når det
+ *  ikke finnes noe. */
+function useDangerLevels(): Record<string, TourDanger> | null {
+  const [levels, setLevels] = useState<Record<string, TourDanger> | null>(null);
+  useEffect(() => {
+    let current = true;
+    fetch("/api/skredvarsel/oversikt")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: AvalancheOverview | null) => {
+        if (current) setLevels(data?.levels ?? {});
+      })
+      .catch(() => {
+        if (current) setLevels({});
+      });
+    return () => {
+      current = false;
+    };
+  }, []);
+  return levels;
+}
+
+/** Faregraden som et tall i Varsoms egen farge — den skiløpere leser uten å
+ *  lese. Fargene er standarden (`DANGER_COLORS`) og følger ikke paletten. */
+function DangerBadge({ danger, t }: { danger: TourDanger; t: Dict }) {
+  const colors = DANGER_COLORS[danger.level];
+  const label = t.dangerInList(danger.level, t.dangerLevels[danger.level - 1], danger.region);
+  return (
+    <span
+      className={s.danger}
+      role="img"
+      aria-label={label}
+      title={label}
+      style={{ background: colors.bg, color: colors.fg.toLowerCase() === "#ffffff" ? "#fff" : "var(--color-ink)" }}
+    >
+      {danger.level}
+    </span>
+  );
+}
+
 function TourMeta({
   tour,
   t,
   distance,
+  danger,
 }: {
   tour: Tour;
   t: Dict;
   /** Ferdig formatert avstand, når leseren har delt posisjonen. */
   distance?: string;
+  /** Dagens faregrad, når Varsom har vurdert regionen. Står sist i linja, helt
+   *  til høyre under høyden. */
+  danger?: TourDanger;
 }) {
   return (
     <span className={s.meta}>
@@ -80,6 +129,7 @@ function TourMeta({
       <span>↑ {tour.verticalM} m</span>
       <span>{tour.duration}</span>
       {distance ? <span className={s.distance}>{t.distanceAway(distance)}</span> : null}
+      {danger ? <DangerBadge danger={danger} t={t} /> : null}
     </span>
   );
 }
@@ -190,6 +240,9 @@ export default function MapView({
   const marks = useTourMarks();
   const [mine, setMine] = useState<"" | "favorites" | "done" | "notDone">("");
   const markMap = marks.state.status === "ready" ? marks.state.marks : null;
+  /** Dagens faregrad per tur, til radene i lista. */
+  const dangerLevels = useDangerLevels();
+  const hasDanger = dangerLevels !== null && Object.keys(dangerLevels).length > 0;
   const position = geo.state.status === "on" ? geo.state.position : null;
   const [selectedSlug, setSelectedSlug] = useState<string | null>(initialSlug);
   /** Narrow screens show one pane at a time. The panel is opaque and nearly
@@ -487,6 +540,31 @@ export default function MapView({
                 </button>
               </div>
             ) : null}
+            {/* Nøkkelen til tallene i radene, og hvem de kommer fra. Ruller
+                bort med lista; i filterhodet er det fullt fra før. */}
+            {hasDanger && listed.length > 0 ? (
+              <p className={s.dangerKey}>
+                <span>{t.dangerKey}</span>
+                <span className={s.dangerScale} aria-hidden="true">
+                  {[1, 2, 3, 4, 5].map((level) => (
+                    <span
+                      key={level}
+                      className={s.danger}
+                      title={t.dangerLevelLabel(level, t.dangerLevels[level - 1])}
+                      style={{
+                        background: DANGER_COLORS[level].bg,
+                        color: DANGER_COLORS[level].fg.toLowerCase() === "#ffffff" ? "#fff" : "var(--color-ink)",
+                      }}
+                    >
+                      {level}
+                    </span>
+                  ))}
+                </span>
+                <a href="https://varsom.no" target="_blank" rel="noreferrer">
+                  {t.dangerSource}
+                </a>
+              </p>
+            ) : null}
             {listed.map((tour) => (
               <button
                 type="button"
@@ -518,6 +596,7 @@ export default function MapView({
                   tour={tour}
                   t={t}
                   distance={distances ? formatDistance(distances.get(tour.slug)!, lang) : undefined}
+                  danger={dangerLevels?.[tour.slug]}
                 />
               </button>
             ))}
@@ -708,7 +787,10 @@ export default function MapView({
           <button type="button" className={s.peakBarOpen} onClick={() => setMobilePane("list")}>
             <span className={s.peakBarText}>
               <span className={s.peakBarName}>{selected.name}</span>
-              <GradeDot grade={selected.grade} t={t} />
+              <span className={s.peakBarFacts}>
+                <GradeDot grade={selected.grade} t={t} />
+                {dangerLevels?.[selected.slug] ? <DangerBadge danger={dangerLevels[selected.slug]} t={t} /> : null}
+              </span>
             </span>
             <span className={s.peakBarCta}>{t.showInfo}</span>
           </button>
