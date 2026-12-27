@@ -48,11 +48,21 @@ export function addDays(value: DateInput, days: number): Date {
 
 /* — formatting —
  *
- * Building an `Intl.DateTimeFormat` is the expensive part, so the two we need
+ * Building an `Intl.DateTimeFormat` is the expensive part, so the ones we need
  * are memoised per language and reused for the rest of the process.
  */
 
+/** Timestamps are shown in Norwegian time. They are formatted on the server,
+ *  and Vercel runs in UTC — without this every clock is an hour or two slow,
+ *  and a message sent just after midnight lands on the day before.
+ *
+ *  `formatDate` does not use it, on purpose: a bare `YYYY-MM-DD` is parsed as
+ *  local midnight, and shown in Oslo time that would be the previous day for a
+ *  reader whose device is set east of Norway. */
+const TIME_ZONE = "Europe/Oslo";
+
 const DATE_FORMATS: Partial<Record<Lang, Intl.DateTimeFormat>> = {};
+const STAMP_DATE_FORMATS: Partial<Record<Lang, Intl.DateTimeFormat>> = {};
 const TIME_FORMATS: Partial<Record<Lang, Intl.DateTimeFormat>> = {};
 
 function dateFormat(lang: Lang): Intl.DateTimeFormat {
@@ -63,13 +73,32 @@ function dateFormat(lang: Lang): Intl.DateTimeFormat {
   }));
 }
 
+/** The date half of a timestamp: same shape as `dateFormat`, in Norwegian time. */
+function stampDateFormat(lang: Lang): Intl.DateTimeFormat {
+  return (STAMP_DATE_FORMATS[lang] ??= new Intl.DateTimeFormat(htmlLang(lang), {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    timeZone: TIME_ZONE,
+  }));
+}
+
 /** Norwegian keeps the 24-hour clock the prototypes use; English gets whatever
  *  the locale prefers, which is `9:30 AM`. */
 function timeFormat(lang: Lang): Intl.DateTimeFormat {
   return (TIME_FORMATS[lang] ??=
     lang === "no"
-      ? new Intl.DateTimeFormat(htmlLang(lang), { hour: "2-digit", minute: "2-digit", hour12: false })
-      : new Intl.DateTimeFormat(htmlLang(lang), { hour: "numeric", minute: "2-digit" }));
+      ? new Intl.DateTimeFormat(htmlLang(lang), {
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+          timeZone: TIME_ZONE,
+        })
+      : new Intl.DateTimeFormat(htmlLang(lang), {
+          hour: "numeric",
+          minute: "2-digit",
+          timeZone: TIME_ZONE,
+        }));
 }
 
 /** «12. august 2026» / "August 12, 2026". Returns an empty string for a
@@ -82,11 +111,11 @@ export function formatDate(value: DateInput | null | undefined, lang: Lang = "no
 }
 
 /** «12. august 2026, 09:30» / "August 12, 2026, 9:30 AM" — for timestamps where
- *  the clock matters. */
+ *  the clock matters. Always Norwegian time; see `TIME_ZONE`. */
 export function formatDateTime(value: DateInput | null | undefined, lang: Lang = "no"): string {
   const date = toDate(value);
   if (!date) return "";
-  return `${formatDate(date, lang)}, ${timeFormat(lang).format(date)}`;
+  return `${stampDateFormat(lang).format(date)}, ${timeFormat(lang).format(date)}`;
 }
 
 /** Former names of `formatDate` / `formatDateTime`, kept so call sites that

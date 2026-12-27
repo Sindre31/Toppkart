@@ -1,6 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
-import { env, isSupabaseConfigured } from "@/lib/config";
+import { isAdminEmail, isAdminPath } from "@/lib/admin-gate";
+import { DEMO_COOKIE, env, isSupabaseConfigured } from "@/lib/config";
 import { LANG_COOKIE, LANG_COOKIE_MAX_AGE, LANG_PARAM, isLang } from "@/lib/i18n";
 import { isUnknownTour, parseTourSlugs } from "@/lib/tour-paths";
 
@@ -96,6 +97,21 @@ function unknownTour(request: NextRequest): NextResponse | null {
   return NextResponse.rewrite(url);
 }
 
+/** `/admin/*` for alle som ikke er admin: et ekte 404, det samme for sider som
+ *  finnes og sider som ikke gjør det.
+ *
+ *  Samme grunn som over. `requireAdmin()` stopper dem uansett, men først etter
+ *  at `200` og sidas tittel er sendt, og da er en ekte adresse lett å skille fra
+ *  en skrivefeil. `from` er svaret økta ble fornyet på; informasjonskapslene
+ *  derfra må med, ellers mister en innlogget leser fornyelsen. */
+function hiddenAdmin(request: NextRequest, from?: NextResponse): NextResponse {
+  const url = request.nextUrl.clone();
+  url.pathname = "/_finnes-ikke";
+  const response = NextResponse.rewrite(url);
+  from?.cookies.getAll().forEach((cookie) => response.cookies.set(cookie));
+  return response;
+}
+
 export async function middleware(request: NextRequest) {
   const strayCode = strayAuthCode(request);
   if (strayCode) return strayCode;
@@ -106,12 +122,21 @@ export async function middleware(request: NextRequest) {
   const langResponse = languageRedirect(request);
   if (langResponse) return langResponse;
 
-  if (!isSupabaseConfigured) return NextResponse.next();
+  const adminPath = isAdminPath(request.nextUrl.pathname);
+
+  if (!isSupabaseConfigured) {
+    if (adminPath && !isAdminEmail(request.cookies.get(DEMO_COOKIE.session)?.value)) {
+      return hiddenAdmin(request);
+    }
+    return NextResponse.next();
+  }
 
   /* En prefetch er en gjetning om hvor leseren skal, ikke et besøk. Sesjonen
      hører til besøket: den fornyes når noen faktisk kommer fram, og fram til da
-     er det ingenting her som må gjøres for en side som kanskje aldri åpnes. */
-  if (request.headers.get("next-router-prefetch")) return NextResponse.next();
+     er det ingenting her som må gjøres for en side som kanskje aldri åpnes.
+     `/admin` er unntaket: hodet kan hvem som helst sende, og skal ikke være en
+     vei rundt 404-en. */
+  if (!adminPath && request.headers.get("next-router-prefetch")) return NextResponse.next();
 
   let response = NextResponse.next({ request });
 
@@ -129,7 +154,9 @@ export async function middleware(request: NextRequest) {
   });
 
   // Touching the session is what triggers the refresh + Set-Cookie.
-  await supabase.auth.getClaims();
+  const { data } = (await supabase.auth.getClaims()) ?? { data: null };
+
+  if (adminPath && !isAdminEmail(data?.claims?.email)) return hiddenAdmin(request, response);
 
   return response;
 }

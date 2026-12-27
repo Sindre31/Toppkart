@@ -29,6 +29,7 @@ export const metadata: Metadata = {
  *  per-viewer by definition. */
 export const dynamic = "force-dynamic";
 
+/** Per list, not in total: unhandled and handled are fetched separately. */
 const MAX_ROWS = 200;
 
 interface FeedbackRow {
@@ -41,13 +42,52 @@ interface FeedbackRow {
   handled_at: string | null;
 }
 
+interface Inbox {
+  rows: FeedbackRow[];
+  /** How many there are in the table, which may be more than were fetched. */
+  total: number;
+}
+
+const EMPTY: Inbox = { rows: [], total: 0 };
+
+/** The newest messages in one of the two states.
+ *
+ *  One query per state rather than the newest rows split afterwards. Split
+ *  afterwards, an unhandled message with `MAX_ROWS` newer ones above it is
+ *  never fetched: it vanishes from the list and from the count, and the page
+ *  says everything is handled. */
+async function readInbox(
+  admin: NonNullable<ReturnType<typeof getSupabaseAdminClient>>,
+  state: "unhandled" | "handled",
+): Promise<Inbox | null> {
+  const query = admin
+    .from("tk_feedback")
+    .select("id, created_at, email, message, path, lang, handled_at", { count: "exact" });
+
+  const { data, count, error } = await (
+    state === "unhandled" ? query.is("handled_at", null) : query.not("handled_at", "is", null)
+  )
+    .order("created_at", { ascending: false })
+    .limit(MAX_ROWS);
+
+  if (error) {
+    console.error(`[admin/tilbakemeldinger] kunne ikke lese (${state}):`, error.message);
+    return null;
+  }
+  const rows = (data ?? []) as FeedbackRow[];
+  return { rows, total: count ?? rows.length };
+}
+
 const MUTED = "color-mix(in srgb, var(--color-text) 60%, transparent)";
 const HAIRLINE = "1px solid color-mix(in srgb, var(--color-text) 8%, transparent)";
 
 function Message({ row }: { row: FeedbackRow }) {
   const handled = Boolean(row.handled_at);
   return (
-    <Blueprint style={{ padding: "18px 22px", opacity: handled ? 0.72 : 1 }}>
+    /* `anywhere` because the message, the address and the path are whatever
+       someone sent. A long link has nowhere to break and drags the whole page
+       out sideways. */
+    <Blueprint style={{ padding: "18px 22px", opacity: handled ? 0.72 : 1, overflowWrap: "anywhere" }}>
       <div
         style={{
           display: "flex",
@@ -107,30 +147,15 @@ export default async function TilbakemeldingerPage() {
   const lang = await getLang();
   const admin = getSupabaseAdminClient();
 
-  let rows: FeedbackRow[] = [];
-  let failed = false;
+  const [unhandledInbox, handledInbox] = admin
+    ? await Promise.all([readInbox(admin, "unhandled"), readInbox(admin, "handled")])
+    : [null, null];
 
-  if (!admin) {
-    failed = true;
-  } else {
-    const { data, error } = await admin
-      .from("tk_feedback")
-      .select("id, created_at, email, message, path, lang, handled_at")
-      .order("created_at", { ascending: false })
-      .limit(MAX_ROWS);
-    if (error) {
-      console.error("[admin/tilbakemeldinger] kunne ikke lese:", error.message);
-      failed = true;
-    } else {
-      rows = (data ?? []) as FeedbackRow[];
-    }
-  }
-
-  /* Partitioned here rather than in SQL. «Unhandled first, then newest first»
-     is two sort keys the query builder cannot express in one `order`, and at
-     200 rows the split costs nothing. */
-  const unhandled = rows.filter((row) => !row.handled_at);
-  const handled = rows.filter((row) => row.handled_at);
+  const failed = !unhandledInbox || !handledInbox;
+  const unhandled = unhandledInbox ?? EMPTY;
+  const handled = handledInbox ?? EMPTY;
+  const total = unhandled.total + handled.total;
+  const truncated = unhandled.total > unhandled.rows.length || handled.total > handled.rows.length;
 
   return (
     <div className="shell">
@@ -145,11 +170,11 @@ export default async function TilbakemeldingerPage() {
           <p className="note" style={{ margin: "14px 0 0" }}>
             {failed
               ? "Klarte ikke å lese tabellen."
-              : rows.length === 0
+              : total === 0
                 ? "Ingen tilbakemeldinger ennå."
-                : `${unhandled.length} ubehandlet, ${handled.length} behandlet.${
-                    rows.length === MAX_ROWS
-                      ? ` Viser de ${MAX_ROWS} nyeste — det finnes flere.`
+                : `${unhandled.total} ubehandlet, ${handled.total} behandlet.${
+                    truncated
+                      ? ` Viser de ${MAX_ROWS} nyeste av hver — det finnes flere.`
                       : ""
                   }`}
           </p>
@@ -166,7 +191,7 @@ export default async function TilbakemeldingerPage() {
               </p>
             </Blueprint>
           </section>
-        ) : rows.length === 0 ? (
+        ) : total === 0 ? (
           <section style={{ marginTop: 32 }}>
             <h2 className="h-section" style={{ margin: "0 0 16px" }}>Innboks</h2>
             <Blueprint style={{ padding: "24px 28px" }}>
@@ -179,8 +204,8 @@ export default async function TilbakemeldingerPage() {
         ) : (
           <>
             <section style={{ marginTop: 32 }}>
-              <h2 className="h-section" style={{ margin: "0 0 16px" }}>Ubehandlet ({unhandled.length})</h2>
-              {unhandled.length === 0 ? (
+              <h2 className="h-section" style={{ margin: "0 0 16px" }}>Ubehandlet ({unhandled.total})</h2>
+              {unhandled.total === 0 ? (
                 <Blueprint style={{ padding: "24px 28px" }}>
                   <p className="prose" style={{ margin: 0 }}>
                     Alt er behandlet.
@@ -188,18 +213,18 @@ export default async function TilbakemeldingerPage() {
                 </Blueprint>
               ) : (
                 <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                  {unhandled.map((row) => (
+                  {unhandled.rows.map((row) => (
                     <Message key={row.id} row={row} />
                   ))}
                 </div>
               )}
             </section>
 
-            {handled.length > 0 && (
+            {handled.total > 0 && (
               <section style={{ marginTop: 44 }}>
-                <h2 className="h-section" style={{ margin: "0 0 16px" }}>Behandlet ({handled.length})</h2>
+                <h2 className="h-section" style={{ margin: "0 0 16px" }}>Behandlet ({handled.total})</h2>
                 <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                  {handled.map((row) => (
+                  {handled.rows.map((row) => (
                     <Message key={row.id} row={row} />
                   ))}
                 </div>
