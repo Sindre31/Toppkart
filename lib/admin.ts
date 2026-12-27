@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 
 import { getIdentity } from "@/lib/access";
-import { adminEmailList } from "@/lib/config";
+import { isAdminEmail } from "@/lib/admin-gate";
 
 /** Who may open `/admin/*`.
  *
@@ -16,19 +16,17 @@ import { adminEmailList } from "@/lib/config";
  *  which is not.
  */
 
-export function isAdminEmail(email: string | null | undefined): boolean {
-  if (!email) return false;
-  const list = adminEmailList();
-  if (!list.length) return false;
-  return list.includes(email.trim().toLowerCase());
-}
-
 /** Gate for an admin page. Returns the viewer's e-mail, or renders the 404.
  *
  *  `notFound()` rather than a 403: a signed-out visitor and a signed-in
  *  non-admin should both see exactly what someone who mistyped a URL sees. A
  *  «forbidden» page confirms the address is real and worth attacking, and this
  *  one is behind nothing but a session.
+ *
+ *  Middleware has normally turned them away already, because only it can set
+ *  the status: by the time this runs the response is streaming and `200` is
+ *  sent. This is still the gate. Middleware decides what the refusal looks
+ *  like; this decides whether the messages are read.
  */
 export async function requireAdmin(): Promise<string> {
   const { email } = await getIdentity();

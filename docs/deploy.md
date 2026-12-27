@@ -169,7 +169,10 @@ out, which you can fix; the other way round would publish readers' e-mail addres
 cannot take back.
 
 Non-admins get the 404 rather than a «forbidden» page, so a mistyped URL and a real one are
-indistinguishable. Reading the table needs `SUPABASE_SERVICE_ROLE_KEY` as well — `tk_feedback`
+indistinguishable. `middleware.ts` answers it for everything under `/admin`, because only
+middleware can still set the status (see `docs/seo.md`, "soft 404"); `requireAdmin()` on the page
+and `assertAdminAction()` in the action are the gate itself. Both read the same `ADMIN_EMAILS`.
+Reading the table needs `SUPABASE_SERVICE_ROLE_KEY` as well — `tk_feedback`
 has row-level security on with no policies at all, so no other role can see it whoever is signed
 in.
 
