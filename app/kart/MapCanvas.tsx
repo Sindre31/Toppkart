@@ -14,6 +14,7 @@ import {
   Tooltip,
   ZoomControl,
   useMap,
+  useMapEvents,
 } from "react-leaflet";
 import {
   latLngBounds,
@@ -27,11 +28,12 @@ import {
 import "leaflet/dist/leaflet.css";
 
 import { BaseTileLayer } from "@/components/map/BaseTileLayer";
-import { startIcon } from "@/components/map/markers";
+import { clusterIcon, startIcon } from "@/components/map/markers";
 import { GRADE_COLORS } from "@/lib/config";
+import { clusterPoints, type Cluster } from "@/lib/map-clusters";
 import { MAX_ZOOM, TILE_ATTRIBUTION, TILE_URL } from "@/lib/map-tiles";
 import type { Lang } from "@/lib/i18n";
-import { mapDict } from "@/lib/i18n/map";
+import { mapDict, type Dict } from "@/lib/i18n/map";
 import type { TourRoute } from "@/lib/routes";
 import type { Tour } from "@/lib/types";
 import type { Position } from "./useGeolocation";
@@ -65,6 +67,20 @@ const TILE_SIZE = 256;
 /** Zoomen en topp får når vi ikke har rutelinja å ramme inn ennå — omtrent det
  *  en ruteinnramming lander på, så den etterfølgende justeringen blir kort. */
 const PEAK_ZOOM = 12;
+
+/** Topper som står tettere enn dette på skjermen, slås sammen til en klynge.
+ *  En prikk er 16 px med kanten og klyngemerket 30, så med 30 px mellom dem
+ *  dekker ingen markør en annen. */
+const CLUSTER_RADIUS = 30;
+/** Fra dette nivået klynges ingenting. De to nærmeste toppene våre ligger 790 m
+ *  fra hverandre og er skilt lenge før; `lib/map-clusters.test.ts` holder det
+ *  løftet for nye turer. */
+const CLUSTER_MAX_ZOOM = 12;
+/** Så langt inn flyr et trykk på en klynge, på det meste: nok til å skille
+ *  toppene, ikke så tett at man mister dalen de står i. */
+const CLUSTER_OPEN_ZOOM = 13;
+/** Navnene en klynge viser i tooltipen før den sier «og N til». */
+const CLUSTER_NAMES = 3;
 
 type RouteTable = Record<string, readonly TourRoute[]>;
 
@@ -317,6 +333,120 @@ function TourMarker({
   );
 }
 
+/** Flere topper på samme sted i skjermen: et merke med antallet. Et trykk
+ *  flyr inn til de ligger hver for seg.
+ *
+ *  `divIcon` i markørlaget, som start- og toppmerkene — se `markers.ts`. */
+function ClusterMarker({
+  cluster,
+  active,
+  t,
+}: {
+  cluster: Cluster<Tour>;
+  /** Toppen pekeren står over i lista, er en av disse. */
+  active: boolean;
+  t: Dict;
+}) {
+  const map = useMap();
+  const count = cluster.members.length;
+  const icon = useMemo(() => clusterIcon(count, active), [count, active]);
+  const names = cluster.members.slice(0, CLUSTER_NAMES).map((tour) => tour.name);
+
+  return (
+    <Marker
+      position={[cluster.lat, cluster.lng]}
+      icon={icon}
+      zIndexOffset={active ? 400 : 0}
+      keyboard={false}
+      eventHandlers={{
+        click: () => {
+          const area = latLngBounds(cluster.members.map((tour): LatLngTuple => [tour.lat, tour.lng])).pad(0.2);
+          const { center, zoom } = targetView(map, area);
+          /* Alltid minst ett nivå inn, så et trykk aldri er uten virkning. */
+          flyToView(map, center, Math.max(Math.min(zoom, CLUSTER_OPEN_ZOOM), map.getZoom() + 1));
+        },
+      }}
+    >
+      <Tooltip direction="top">{t.clusterTooltip(names, count - names.length)}</Tooltip>
+    </Marker>
+  );
+}
+
+/** Alle toppene: hver for seg der det er plass, samlet der de ville dekket
+ *  hverandre.
+ *
+ *  Bare turene som står i lista klynges, så tallet i et merke er det filteret
+ *  har latt stå igjen. De som er filtrert bort ligger under som bleke prikker,
+ *  som før — de er ikke til å trykke på og kan godt overlappe. Den valgte
+ *  toppen holdes alltid utenfor: den skal stå der toppen er, med ruta si.
+ *
+ *  Klyngene regnes om når en zoom er ferdig, ikke underveis. Under en flytur
+ *  ville merkene ellers dele og samle seg for hvert bilde. */
+function TourLayer({
+  tours,
+  visible,
+  selectedSlug,
+  hoveredSlug,
+  onSelect,
+  t,
+}: {
+  tours: readonly Tour[];
+  visible: ReadonlySet<string>;
+  selectedSlug: string | null;
+  hoveredSlug: string | null;
+  onSelect: (slug: string) => void;
+  t: Dict;
+}) {
+  const map = useMap();
+  const [zoom, setZoom] = useState(() => map.getZoom());
+  useMapEvents({ zoomend: () => setZoom(map.getZoom()) });
+
+  const clusters = useMemo(
+    () =>
+      clusterPoints(
+        tours.filter((tour) => visible.has(tour.slug) && tour.slug !== selectedSlug),
+        Math.floor(zoom),
+        CLUSTER_RADIUS,
+        CLUSTER_MAX_ZOOM,
+      ),
+    [tours, visible, selectedSlug, zoom],
+  );
+
+  return (
+    <>
+      {tours.map((tour) =>
+        visible.has(tour.slug) || tour.slug === selectedSlug ? null : (
+          <TourMarker
+            key={tour.slug}
+            tour={tour}
+            shown={false}
+            big={tour.slug === hoveredSlug}
+            onSelect={onSelect}
+          />
+        ),
+      )}
+      {clusters.map((cluster) => {
+        const [first] = cluster.members;
+        return cluster.members.length === 1 ? (
+          <TourMarker key={first.slug} tour={first} shown big={first.slug === hoveredSlug} onSelect={onSelect} />
+        ) : (
+          <ClusterMarker
+            key={`klynge-${first.slug}`}
+            cluster={cluster}
+            active={cluster.members.some((tour) => tour.slug === hoveredSlug)}
+            t={t}
+          />
+        );
+      })}
+      {tours.map((tour) =>
+        tour.slug === selectedSlug ? (
+          <TourMarker key={tour.slug} tour={tour} shown big onSelect={onSelect} />
+        ) : null,
+      )}
+    </>
+  );
+}
+
 export interface MapCanvasProps {
   tours: readonly Tour[];
   /** Slugs surviving the sidebar filters — everything else dims. */
@@ -516,15 +646,14 @@ export default function MapCanvas({
       {/* Leaflet's zoom buttons ship English titles; give them the page's. */}
       <ZoomControl position="bottomright" zoomInTitle={t.zoomIn} zoomOutTitle={t.zoomOut} />
 
-      {tours.map((tour) => (
-        <TourMarker
-          key={tour.slug}
-          tour={tour}
-          shown={visible.has(tour.slug)}
-          big={tour.slug === selectedSlug || tour.slug === hoveredSlug}
-          onSelect={onSelect}
-        />
-      ))}
+      <TourLayer
+        tours={tours}
+        visible={visible}
+        selectedSlug={selectedSlug}
+        hoveredSlug={hoveredSlug}
+        onSelect={onSelect}
+        t={t}
+      />
 
       {selected && routeTable ? (
         <RouteLayer

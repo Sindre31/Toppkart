@@ -118,3 +118,85 @@ export const DANGER_COLORS: Record<number, { bg: string; fg: string }> = {
   4: { bg: "#ff0000", fg: "#ffffff" },
   5: { bg: "#000000", fg: "#ffffff" },
 };
+
+/* — the whole list at once — */
+
+/** Today's level for one tour in the list: 1–5 and the region it comes from. */
+export interface TourDanger {
+  level: number;
+  region: string;
+}
+
+/** What `/api/skredvarsel/oversikt` answers. Only tours with an assessed level
+ *  are in `levels`; a missing slug is «no number to show», for any of the three
+ *  reasons above. The list shows nothing rather than guess which. */
+export interface AvalancheOverview {
+  date: string;
+  levels: Record<string, TourDanger>;
+}
+
+interface VarsomRegion {
+  Id?: number | null;
+  Name?: string | null;
+  AvalancheWarningList?: VarsomSimple[] | null;
+}
+
+/** Varsom's RegionSummary, reduced to region id → today's level.
+ *
+ *  A region at `"0"` («Ikke vurdert») is left out, for the same reason
+ *  `getAvalancheForecast` gives it its own state: zero is not a low danger.
+ *  The B regions answer that on most winter days, and every region does in
+ *  summer. Anything that is not the expected shape yields an empty map. */
+export function regionLevels(payload: unknown): Map<number, TourDanger> {
+  const out = new Map<number, TourDanger>();
+  if (!Array.isArray(payload)) return out;
+  for (const entry of payload as VarsomRegion[]) {
+    const id = entry?.Id;
+    const warning = Array.isArray(entry?.AvalancheWarningList) ? entry.AvalancheWarningList[0] : null;
+    if (typeof id !== "number" || !warning) continue;
+    const level = Number.parseInt(warning.DangerLevel ?? "", 10);
+    if (!Number.isFinite(level) || level < 1 || level > 5) continue;
+    out.set(id, { level, region: (entry.Name ?? warning.RegionName ?? "").trim() });
+  }
+  return out;
+}
+
+/** Each tour's level, through the region it lies in. */
+export function tourLevels(
+  regionOf: Readonly<Record<string, number | null>>,
+  levels: ReadonlyMap<number, TourDanger>,
+): Record<string, TourDanger> {
+  const out: Record<string, TourDanger> = {};
+  for (const [slug, region] of Object.entries(regionOf)) {
+    const danger = region === null ? undefined : levels.get(region);
+    if (danger) out[slug] = danger;
+  }
+  return out;
+}
+
+/** Today's level for every tour, from one request to Varsom.
+ *
+ *  Per-coordinate lookups would be one request per row in the list. The region
+ *  summary answers for the whole country, and which region a summit lies in is
+ *  a fixed fact (`lib/avalanche-regions.ts`).
+ *
+ *  Like the single forecast, it never throws: when Varsom cannot be reached the
+ *  answer has no levels, and the list simply shows none. */
+export async function getAvalancheOverview(
+  regionOf: Readonly<Record<string, number | null>>,
+  now: Date = new Date(),
+): Promise<AvalancheOverview> {
+  const date = osloDate(now);
+  try {
+    // Region names are proper nouns and the level is a number, so the
+    // Norwegian answer serves both languages — one cache entry, not two.
+    const res = await fetch(`${BASE}/RegionSummary/Simple/1/${date}/${date}`, {
+      next: { revalidate: 1800 },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return { date, levels: {} };
+    return { date, levels: tourLevels(regionOf, regionLevels(await res.json())) };
+  } catch {
+    return { date, levels: {} };
+  }
+}
